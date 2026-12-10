@@ -10,7 +10,10 @@
       under a "papat" parent keyword that is not exported;
     * papat's own plug-in fields (papatSourceId, papatSid, papatFilename) are written
       when a gallery is created, so a result can be matched back to the photo;
-    * re-running an import does not duplicate collections, keywords or caption text.
+    * re-running an import does not duplicate collections, keywords or caption text;
+    * a virtual copy inherits the master's plug-in fields when Lightroom makes it: an id it
+      shares with its master is the master's, not its own (1.2.7). Such a copy gets its own id
+      when it is sent, and is not taken for the master when results are read back.
 
   Call from an async task. Catalog writes happen inside withWriteAccessDo /
   withPrivateWriteAccessDo. Lightroom's Lua cannot yield through a plain pcall, and many SDK
@@ -53,10 +56,63 @@ local function candidatesFor(catalog, photos, withProperties)
   return out
 end
 
---- Photos this plug-in has uploaded before (carry papat metadata).
+--- 1.2.7: which of `photos` are virtual copies that only carry their master's record. Lightroom
+--- copies all three plug-in fields into a virtual copy when it is made, so a copy that was never
+--- sent has the master's source id, gallery and file name. A copy that WAS sent (up to 1.2.6 it
+--- kept the master's id, but its own gallery and file name were recorded after the send) is its
+--- own photo and stays as it is. Copied = the same id AND (the same gallery and file name as the
+--- master, or no gallery of its own).
+--- @param recs table  [photo] = { sourceId, sid, filename } (photos without an id are absent)
+--- @param raw table   batchGetRawMetadata(photos, VC_KEYS)
+--- @return table  [photo] = true
+local VC_KEYS = { 'isVirtualCopy', 'masterPhoto' }
+local function copiedFromMaster(catalog, photos, recs, raw)
+  local masterOf, masters, seen = {}, {}, {}
+  for _, photo in ipairs(photos) do
+    local r = raw[photo]
+    if recs[photo] and type(r) == 'table' and r.isVirtualCopy == true and r.masterPhoto then
+      masterOf[photo] = r.masterPhoto
+      if not seen[r.masterPhoto] then
+        seen[r.masterPhoto] = true
+        masters[#masters + 1] = r.masterPhoto
+      end
+    end
+  end
+  if #masters == 0 then return {} end
+  local props = catalog:batchGetPropertyForPlugin(masters, _PLUGIN, FIELD_IDS) or {}
+  local out = {}
+  for photo, master in pairs(masterOf) do
+    local m, rec = props[master], recs[photo]
+    if m and m.papatSourceId == rec.sourceId
+      and (rec.sid == '' or (rec.sid == (m.papatSid or '') and rec.filename == (m.papatFilename or ''))) then
+      out[photo] = true
+    end
+  end
+  return out
+end
+
+local function str(v) return type(v) == 'string' and v or '' end
+
+--- Photos this plug-in has uploaded before (carry papat metadata). A virtual copy that only
+--- carries its master's fields (never sent itself) is left out: the result belongs to the master.
 function M.linkedCandidates(catalog)
   local photos = catalog:findPhotosWithProperty(config.PLUGIN_ID, 'papatSourceId')
-  return candidatesFor(catalog, photos, true)
+  local list = candidatesFor(catalog, photos, true)
+  if #list == 0 then return list end
+  local recs, handles = {}, {}
+  for _, c in ipairs(list) do
+    if c.sourceId ~= '' then recs[c.handle] = { sourceId = c.sourceId, sid = c.sid, filename = c.papatFilename } end
+    handles[#handles + 1] = c.handle
+  end
+  local raw = catalog:batchGetRawMetadata(handles, VC_KEYS) or {}
+  local copied = copiedFromMaster(catalog, handles, recs, raw)
+  if next(copied) == nil then return list end
+  local out = {}
+  for _, c in ipairs(list) do
+    if not copied[c.handle] then out[#out + 1] = c end
+  end
+  log.info('linked: %d virtual cop(ies) carry only their master\'s record', #list - #out)
+  return out
 end
 
 --- Every photo in the catalog, by file name only (fallback matching).
@@ -65,15 +121,42 @@ function M.allCandidates(catalog)
 end
 
 --- Existing source ids for photos, so a photo keeps one id across galleries.
+--- 1.2.7: one id, one photo. A virtual copy that only carries its master's record (copied by
+--- Lightroom when the copy was made; see copiedFromMaster) has no id of its own: the caller gives
+--- it a new one, recorded after the send. A copy sent before (by 1.2.6 or earlier) keeps its id. Should two selected photos still carry the same id, it stays with one of them (a
+--- photo that is not a virtual copy first, else the first in the selection) and the others get
+--- new ones — the server refuses a gallery that lists one id twice. The master's id never changes.
+--- @return table  [photo] = source id (photos without one are absent)
 function M.sourceIds(catalog, photos)
-  local props = catalog:batchGetPropertyForPlugin(photos, _PLUGIN, { 'papatSourceId' }) or {}
-  local out = {}
+  local props = catalog:batchGetPropertyForPlugin(photos, _PLUGIN, FIELD_IDS) or {}
+  local ids, recs, withId = {}, {}, {}
   for _, photo in ipairs(photos) do
     local p = props[photo]
     if p and type(p.papatSourceId) == 'string' and p.papatSourceId ~= '' then
-      out[photo] = p.papatSourceId
+      ids[photo] = p.papatSourceId
+      recs[photo] = { sourceId = p.papatSourceId, sid = str(p.papatSid), filename = str(p.papatFilename) }
+      withId[#withId + 1] = photo
     end
   end
+  if #withId == 0 then return {} end
+
+  local raw = catalog:batchGetRawMetadata(withId, VC_KEYS) or {}
+  local copied = copiedFromMaster(catalog, withId, recs, raw)
+  local owner = {}
+  for pass = 1, 2 do
+    for _, photo in ipairs(withId) do
+      local r = raw[photo]
+      local virtual = type(r) == 'table' and r.isVirtualCopy == true
+      if not copied[photo] and not owner[ids[photo]] and (pass == 2 or not virtual) then
+        owner[ids[photo]] = photo
+      end
+    end
+  end
+  local out, dropped = {}, 0
+  for _, photo in ipairs(withId) do
+    if owner[ids[photo]] == photo then out[photo] = ids[photo] else dropped = dropped + 1 end
+  end
+  if dropped > 0 then log.info('source ids: %d photo(s) get a new id (virtual copy / shared id)', dropped) end
   return out
 end
 

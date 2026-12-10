@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.2.7
+
+- 使用許諾：第3版のまま（この版の変更による変更はなし）
+- **セレクト結果を JSON ファイルから読み込めるようにしました**。「papat のセレクトを読み込む…」で「JSON ファイルから」を選び、
+  確定のメールに添付される `…-selections.json` を選びます。papat に問い合わせないので、公開期限が過ぎたギャラリーでも、
+  API キーが無くても読めます。当て方とカタログに書く内容は、ギャラリーから読むときと同じです。今の確定のメールの JSON には
+  ギャラリーの作成日が無いため、コレクションの名前の日付は確定した日になります。古い形の `…-adopted_list.json` は読めません
+  （そのときは、同じメールの `…-selections.json` を選ぶよう表示します）。壊れたファイルや読めない形のときは、何も書き込みません
+- **「papat の既存のギャラリーに追加…」で上限（1,000 枚）を超えるとき、新しいギャラリーを作って送れるようになりました**。
+  これまでは止めてお知らせするだけでした。今は「新しいギャラリーを作って送る」を選ぶと、「papat でギャラリーを作る…」と
+  同じ画面（タイトル・保存期間・パスコード・料金の目安）が開き、選んだ写真をすべて新しいギャラリーに送ります
+  （タイトルの初期値は、元のタイトルに「（2）」を付けたものです）。新しいギャラリーの URL とパスコードは別になります。
+  元のギャラリーには何も足さず、何も変えません。選んだ写真が 1,000 枚を超えるときは、作るときと同じく、撮影時刻の
+  区切りで複数のギャラリーに分けます。「やめる」を選ぶと、何も送りません
+- 作る画面の料金の目安は、papat のサーバーが知らせる今の料金で出すようにしました。サーバーから料金を受け取れないときは、
+  安いほうの額を出しません
+- **仮想コピーを送れない不具合を直しました**（1.2.6 まで）。送ったことのある写真から作った仮想コピーを「既存のギャラリーに追加」で
+  送ると「すべてこのギャラリーに入っています」で止まり、元の写真と仮想コピーを一緒に選んで作ると写真の一覧を登録できませんでした。
+  今は仮想コピーを別の写真として送り、セレクトの読み込みでも元の写真と仮想コピーを取り違えません（元の写真の記録は変わりません）
+
+### English
+
+- License: still edition 3 (no change in this release)
+- **You can now import the client's selections from a JSON file.** In "papat のセレクトを読み込む…" (import selections),
+  choose "JSON ファイルから" (from a JSON file) and pick the `…-selections.json` attached to the finalize email. The plug-in
+  does not contact papat, so this works after the gallery has expired and without an API key. Photos are matched and the
+  catalog is written exactly as when importing from the gallery. The JSON in today's finalize email does not carry the
+  gallery's creation date, so the collection is named with the date the selection was finalized. The older
+  `…-adopted_list.json` cannot be read (the plug-in asks you to pick the `…-selections.json` from the same email instead).
+  A damaged file or a format the plug-in cannot read changes nothing in the catalog
+- **When "papat の既存のギャラリーに追加…" (add to an existing gallery) would go over the limit (1,000 photos), you can now
+  send the photos to a new gallery instead.** Until now the plug-in only stopped and told you. Choose "新しいギャラリーを作って送る"
+  (make a new gallery and send): the same window as "papat でギャラリーを作る…" opens (title, how long it stays open, passcode,
+  estimated price), and all the selected photos go to the new gallery (its title starts as the old title followed by
+  "（2）"). The new gallery has its own URL and passcode. Nothing is added to or changed in the gallery you picked first.
+  More than 1,000 selected photos are split into several galleries at breaks in the capture time, as when a gallery is
+  made. Choose "やめる" (cancel) and nothing is sent
+- The estimated price in the create window now uses the current prices that the papat server reports. If the server's
+  prices cannot be read, the lower price is not shown
+- **Fixed: virtual copies could not be sent** (up to 1.2.6). A virtual copy made from a photo that had been sent before was
+  reported as "already in the gallery" when added to an existing gallery, and a gallery made from a photo together with
+  its virtual copy could not register its photo list. A virtual copy is now sent as a photo of its own, and importing
+  selections no longer mixes it up with its master (the master's own record does not change)
+
 ## 1.2.6
 
 - 使用許諾：第3版のまま（この版の変更による変更はなし）

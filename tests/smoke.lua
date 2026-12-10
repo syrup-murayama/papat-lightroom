@@ -2933,11 +2933,11 @@ do
     end
     return presentBefore(args)
   end
-  local function freeServer(statusFree, createFree, statusFails)
+  local function freeServer(statusFree, createFree, statusFails, pricing)
     return function(req)
       if req.url:find('/integration/status') then
         if statusFails then return nil, nil, { error = { name = 'x' } } end
-        return 200, { ok = true, tenant_id = 'abc123', free_galleries_remaining = statusFree, client = {} }
+        return 200, { ok = true, tenant_id = 'abc123', free_galleries_remaining = statusFree, client = {}, pricing = pricing }
       end
       if req.method == 'POST' and req.url:find('/galleries$') then
         return 201, { ok = true, sid = 'SIDF', tenant_id = 'abc123', path = '/t/abc123/s/SIDF', expires_at = iso(7),
@@ -2965,9 +2965,35 @@ do
   price = createWith(freeServer(0, 0))
   check(price and price:find('無料の残りはありません', 1, true) ~= nil, 'free: zero says none are left')
   price = createWith(freeServer(nil, nil))
-  check(price and price:find('無料') == nil and price:find('目安 8 円') ~= nil, 'free: unknown count = free allowance not mentioned')
+  check(price and price:find('無料') == nil and price:find('目安 88 円', 1, true) ~= nil,
+    'free: unknown count = free allowance not mentioned (no pricing from the server: 88)')
   price = createWith(freeServer(5, 5, true))
   check(price and price:find('無料') == nil, 'free: status unreachable = not mentioned')
+  check(price and price:find('目安 88 円', 1, true) ~= nil, 'price: status unreachable = never the lower price')
+
+  -- 1.2.7: the small price is the server's word (pricing of the status call), so the
+  -- launch offer's end (a server setting that can be moved) never needs a new plug-in
+  local OFFER = { gallery_yen = 88, small_photos = 88, small_yen = 8, extension_yen = 88, max_photos = 1000 }
+  local AFTER = { gallery_yen = 88, small_photos = 88, small_yen = 88, extension_yen = 88, max_photos = 1000 }
+  price = createWith(freeServer(0, 0, false, OFFER))
+  check(price and price:find('目安 8 円', 1, true) ~= nil, 'price: during the offer the server says 8 yen and the dialog shows it (' .. tostring(price) .. ')')
+  price = createWith(freeServer(0, 0, false, AFTER))
+  check(price and price:find('目安 88 円', 1, true) ~= nil and price:find('目安 8 円', 1, true) == nil,
+    'price: after the offer the dialog shows 88 yen, no 8 yen (' .. tostring(price) .. ')')
+  price = createWith(freeServer(0, 0, false, { gallery_yen = 88, extension_yen = 88 }))
+  check(price and price:find('目安 88 円', 1, true) ~= nil, 'price: a pricing without small_* = 88 yen')
+  -- the cached answer (an hour, as the update check) carries the prices too: the next run uses
+  -- them without a status call (8 yen survives the round trip through the cache)
+  price = createWith(freeServer(0, 0, false, OFFER))
+  local cachedPrefs = env.prefs
+  local statusCalls = 0
+  local inner = freeServer(0, 0, false, AFTER)
+  price = createWith(function(req)
+    if req.url:find('/integration/status') then statusCalls = statusCalls + 1 end
+    return inner(req)
+  end, cachedPrefs)
+  check(statusCalls == 0 and price and price:find('目安 8 円', 1, true) ~= nil,
+    'price: the cached prices are used (no status call) and stay the server\'s last word (' .. tostring(price) .. ')')
   modules.LrDialogs.presentModalDialog = presentBefore
   env.updateCheckLive = false
 end
@@ -3845,16 +3871,99 @@ do
   check(lastDialog('message') and lastDialog('message').info:find('すべてこのギャラリーに入っています', 1, true) ~= nil,
     'add: all-skipped is explained')
 
-  -- over the limit: 998 in the gallery + 3 new = 1,001 -> nothing is sent
+  -- over the limit: 998 in the gallery + 3 new = 1,001 -> asked first; "やめる" sends nothing
   resetAdd()
   photos = selection({ 'IMG_0301.NEF', 'IMG_0302.NEF', 'IMG_0303.NEF' })
   activeCatalog = newCatalog(photos)
   env.server = addServer({ manifest = manifestWith(998) })
+  env.confirmAnswer = 'cancel'
   run('AddToGallery.lua')
-  local over = lastDialog('message')
+  env.confirmAnswer = nil
+  local over = lastDialog('confirm')
   check(over ~= nil and over.title:find('上限', 1, true) ~= nil and over.info:find('998', 1, true) ~= nil
     and over.info:find('1 枚超え', 1, true) ~= nil, 'add: over 1,000 stops with the numbers')
-  check(#addState.photos == 0 and #addState.manifests == 0, 'add: over 1,000 sends nothing')
+  check(over ~= nil and over.info:find('新しいギャラリーを作って', 1, true) ~= nil and over.info:find('3 枚をすべて', 1, true) ~= nil,
+    'add: over 1,000 offers a new gallery for all the selected photos')
+  check(#addState.photos == 0 and #addState.manifests == 0, 'add: over 1,000 + "やめる" sends nothing')
+  check(#requestsOf('POST', '/galleries$') == 0, 'add: over 1,000 + "やめる" creates nothing')
+
+  -- 1.2.7: "新しいギャラリーを作って送る" — a new gallery the way "ギャラリーを作る" makes one, every
+  -- selected photo goes there (also the one already in the old gallery), the old one is untouched
+  local function overflowServer(manifest)
+    local inner = addServer({ manifest = manifest })
+    local made = { creates = {}, photosBySid = {}, manifestsBySid = {} }
+    return made, function(req)
+      if req.method == 'POST' and req.url:find('/api/v1/galleries$') then
+        local body = json.decode(req.body)
+        made.creates[#made.creates + 1] = body
+        local sid = 'SIDX' .. #made.creates
+        return 201, { ok = true, sid = sid, tenant_id = 'tnt9', path = '/t/tnt9/s/' .. sid, expires_at = iso(7) }
+      end
+      local sid = req.url:match('/api/v1/galleries/([^/]+)/files/')
+      if req.method == 'PUT' and sid then
+        if req.url:find('/files/photos/') then
+          made.photosBySid[sid] = (made.photosBySid[sid] or 0) + 1
+        elseif req.url:find('/files/manifest%.json$') then
+          made.manifestsBySid[sid] = (made.manifestsBySid[sid] or 0) + 1
+        end
+      end
+      return inner(req)
+    end
+  end
+  resetAdd()
+  photos = selection({ 'IMG_0311.NEF', 'IMG_0312.NEF', 'IMG_0313.NEF' })
+  photos[1].props.papatSourceId = 'old-1' -- already in the old gallery: goes to the new one as well
+  activeCatalog = newCatalog(photos)
+  local made
+  made, env.server = overflowServer(manifestWith(999))
+  run('AddToGallery.lua')
+  check(#made.creates == 1, 'add overflow: one new gallery is created (' .. #made.creates .. ')')
+  check(made.creates[1] and made.creates[1].title == 'Exist title（2）', 'add overflow: its title is the old one + （2） ('
+    .. tostring(made.creates[1] and made.creates[1].title) .. ')')
+  check(made.creates[1] and made.creates[1].expected_photos == 3 and type(made.creates[1].passcode_hash) == 'string',
+    'add overflow: created like a new gallery (passcode, expected_photos = all 3)')
+  check((made.photosBySid.SIDX1 or 0) == 3, 'add overflow: all 3 selected photos go to the new gallery (' .. tostring(made.photosBySid.SIDX1) .. ')')
+  check(made.photosBySid.SIDNEW == nil and made.manifestsBySid.SIDNEW == nil and #addState.manifests == (made.manifestsBySid.SIDX1 or 0),
+    'add overflow: nothing is written to the old gallery')
+  check(addState.deleted ~= true, 'add overflow: nothing is deleted')
+  local settingsDlg, resultDlg
+  for _, dlg in ipairs(env.dialogs) do
+    if dlg.kind == 'modal' and dlg.title == 'papat でギャラリーを作る' then settingsDlg = dlg end
+    if dlg.kind == 'modal' and dlg.title == 'papat ギャラリーを作成しました' then resultDlg = dlg end
+  end
+  local function textsOf(dlg)
+    local out = {}
+    for _, node in ipairs(findNode(dlg and dlg.args.contents, 'static_text')) do
+      if type(node.args.title) == 'string' then out[#out + 1] = node.args.title end
+    end
+    return table.concat(out, '\n')
+  end
+  check(settingsDlg ~= nil, 'add overflow: the create dialog (title, days, passcode, price) is shown')
+  check(textsOf(settingsDlg):find('「Exist title」には入りきらないため', 1, true) ~= nil, 'add overflow: the create dialog says why')
+  local sprops = settingsDlg and settingsDlg.args.actionBinding.enabled.bind_to_object
+  check(sprops and sprops.title == 'Exist title（2）' and type(sprops.priceText) == 'string' and sprops.priceText:find('目安', 1, true),
+    'add overflow: the dialog starts with the new title and shows the price')
+  check(resultDlg ~= nil and textsOf(resultDlg):find('元のギャラリーは変わっていません', 1, true) ~= nil,
+    'add overflow: the result says the old gallery did not change')
+  local rprops = resultDlg and resultDlg.args.actionBinding.enabled.bind_to_object
+  check(rprops and rprops.url == 'https://papat.app/t/tnt9/s/SIDX1/' and type(rprops.passcode) == 'string' and #rprops.passcode >= 4,
+    'add overflow: the result shows the new URL and passcode (' .. tostring(rprops and rprops.url) .. ')')
+  local recentX = json.decode(env.passwords.recentGalleries or '[]')
+  check(recentX[1] and recentX[1].sid == 'SIDX1' and recentX[1].title == 'Exist title（2）', 'add overflow: the new gallery is in "最近のギャラリー"')
+  check(photos[2].props.papatSid == 'SIDX1' and photos[1].props.papatSid == 'SIDX1', 'add overflow: the catalog records the new gallery')
+
+  -- more than 1,000 selected: the new galleries are split the way a create splits (800 + 300)
+  resetAdd()
+  photos = manyPhotos(1100)
+  activeCatalog = newCatalog(photos)
+  made, env.server = overflowServer(manifestWith(10))
+  run('AddToGallery.lua')
+  check(#made.creates == 2 and made.creates[1].expected_photos == 800 and made.creates[2].expected_photos == 300,
+    'add overflow: 1,100 photos are split 800 + 300 (' .. #made.creates .. ')')
+  check(made.creates[1] and made.creates[1].title == 'Exist title（2）（1/2）' and made.creates[2].title == 'Exist title（2）（2/2）',
+    'add overflow: the split galleries are numbered after the new title')
+  check((made.photosBySid.SIDX1 or 0) == 800 and (made.photosBySid.SIDX2 or 0) == 300 and made.photosBySid.SIDNEW == nil,
+    'add overflow: 800 + 300 go to the new galleries, nothing to the old one')
   -- exactly 1,000 is fine
   resetAdd()
   photos = selection({ 'IMG_0401.NEF', 'IMG_0402.NEF' })
@@ -3921,6 +4030,265 @@ do
   run('AddToGallery.lua')
   check(lastDialog('message') and lastDialog('message').title:find('動画は送れません', 1, true) ~= nil, 'add: videos only is refused')
   check(#requestsOf('GET', '/galleries$') == 0, 'add: videos only does not ask the server')
+end
+
+-- JSON file import: no API key or network, and malformed input never changes the catalog.
+do
+  local originalKey = env.passwords.apiKey
+  env.passwords.apiKey = ''
+  env.confirmAnswer = 'other'
+  modules.LrDialogs.runOpenPanel = function() return { '/fake/selection.json' } end
+  local body = '{"schema":"papat.selections/v2","gallery":{"sid":"JSONSID","title":"テスト","created_at":"2026-01-01T00:00:00Z"},"photos":[{"source_id":"j1","filename":"IMG_0001.jpg","stem":"IMG_0001","pick":true,"reviewer":{"note":"memo","keywords":["tag"]}}]}'
+  modules.LrFileUtils.readFile = function() return body end
+  env.server = function() error('local JSON must never contact network') end
+  local photo = newPhoto('/p/IMG_0001.NEF', { papatSourceId = 'j1', papatSid = 'JSONSID', papatFilename = 'IMG_0001.jpg' })
+  activeCatalog = newCatalog({photo})
+  env.prefs = { locationPromptShown = true }
+  run('ImportSelections.lua')
+  check(#env.requests == 0, 'JSON import: no network without API key')
+  check(photo.raw.pickStatus == 1 and photo.raw.caption == '— papat: memo', 'JSON import: applies same pick and memo')
+  local count = 0; for _ in pairs(activeCatalog.collections) do count = count + 1 end
+  check(count == 1, 'JSON import: creates collection')
+  for _, bad in ipairs({ '{bad', '{"schema":"other/v1","photos":[]}' }) do
+    body = bad
+    local untouched = newPhoto('/p/IMG_0001.NEF')
+    activeCatalog = newCatalog({untouched})
+    run('ImportSelections.lua')
+    check(#env.requests == 0 and #untouched.writes == 0 and next(activeCatalog.collections) == nil, 'JSON import: invalid input writes nothing')
+  end
+  env.confirmAnswer = nil
+  env.passwords.apiKey = originalKey
+end
+
+-- 1.2.7: the old attachment, nothing picked on each path, and the real v2 shape
+do
+  local originalKey = env.passwords.apiKey
+  local function jsonRun(body)
+    env.passwords.apiKey = ''
+    env.confirmAnswer = 'other'
+    modules.LrDialogs.runOpenPanel = function() return { '/fake/selection.json' } end
+    modules.LrFileUtils.readFile = function() return body end
+    env.server = function() error('local JSON must never contact network') end
+    env.prefs = { locationPromptShown = true }
+    run('ImportSelections.lua')
+    env.confirmAnswer = nil
+    env.passwords.apiKey = originalKey
+  end
+
+  -- the old …-adopted_list.json ({ version = 1, adopted = [...] }, no sid): told which file to pick
+  local untouched = newPhoto('/p/IMG_0001.NEF')
+  activeCatalog = newCatalog({ untouched })
+  jsonRun('{"version":1,"adopted":[{"stem":"IMG_0001","rating":3,"tags":[],"memo":"x"}]}')
+  local m = lastDialog('message')
+  check(m and m.info:find('adopted_list.json', 1, true) and m.info:find('selections.json', 1, true),
+    'JSON import: the old adopted_list.json is refused with the file to pick instead')
+  check(#untouched.writes == 0 and next(activeCatalog.collections) == nil, 'JSON import: the old attachment writes nothing')
+
+  -- a JSON with nothing picked: the file's own wording (no "wait for the client")
+  activeCatalog = newCatalog({ newPhoto('/p/IMG_0001.NEF') })
+  jsonRun('{"schema":"papat.selections/v2","gallery":{"sid":"JSONSID","title":"t"},"photos":[{"stem":"IMG_0001","pick":false}]}')
+  m = lastDialog('message')
+  check(m and m.title == '採用された写真がありません' and m.info:find('確定', 1, true) == nil,
+    'JSON import: nothing picked in the file is said as such')
+
+  -- the API path with nothing picked yet: the "wait for the client to finalize" guidance is back
+  activeCatalog = newCatalog({ newPhoto('/p/IMG_0001.NEF') })
+  env.prefs = { locationPromptShown = true }
+  env.server = function(req)
+    if req.url:find('/api/v1/galleries$') then
+      return 200, { ok = true, galleries = { { sid = 'SIDE', title = 'e', status = 'active', created_at = iso(-1), expires_at = iso(6) } } }
+    end
+    if req.url:find('/selections') then
+      return 200, { ok = true, schema = 'papat.selections/v2', gallery = { sid = 'SIDE', title = 'e' }, photos = {} }
+    end
+    return 404, { ok = false, error = 'not found' }
+  end
+  run('ImportSelections.lua')
+  m = lastDialog('message')
+  check(m and m.title == 'まだ採用された写真がありません' and m.info:find('「確定」を押すと', 1, true) ~= nil,
+    'API import: nothing picked yet keeps the "wait for the client" guidance')
+
+  -- the v2 attachment as the server writes it today: no gallery.created_at, so the collection is
+  -- dated by finalized_at (README says so; a later server may add created_at, which then wins)
+  local photo = newPhoto('/p/IMG_0001.NEF', { papatSourceId = 'j1', papatSid = 'REALSID', papatFilename = 'IMG_0001.jpg' })
+  activeCatalog = newCatalog({ photo })
+  jsonRun('{"schema":"papat.selections/v2","kind":"finalized","scope":"picked","gallery":{"sid":"REALSID","title":"秋",'
+    .. '"type":"gallery","expires_at":"2026-11-30T02:00:00Z","finalized_at":"2026-11-25T03:00:00Z"},'
+    .. '"photos":[{"source_id":"j1","filename":"IMG_0001.jpg","stem":"IMG_0001","pick":true,"reviewer":{"rating":0,"keywords":[],"note":""}}]}')
+  local names = {}
+  for _, c in pairs(activeCatalog.collections) do names[#names + 1] = c.name end
+  check(#names == 1 and names[1]:find('^papat 採用 秋 2026%-11%-2[56]$') ~= nil,
+    'JSON import: the real v2 shape (no created_at) names the collection by the finalize date (' .. tostring(names[1]) .. ')')
+end
+
+-- 1.2.7: virtual copies. Lightroom copies the plug-in fields into a virtual copy when it is made,
+-- so the copy carries its master's source id (and gallery, file name) without ever being sent.
+do
+  env.passwords = { apiKey = KEY }
+  env.confirmAnswer = nil
+  env.updateCheckLive = false
+  local copies = 0
+  local function virtualCopyOf(master)
+    copies = copies + 1
+    local vc = newPhoto(master.path, {})
+    vc.raw.uuid = master.raw.uuid .. '-vc' .. copies -- every photo, virtual copies too, has its own uuid
+    vc.raw.isVirtualCopy = true
+    vc.raw.masterPhoto = master
+    for k, v in pairs(master.props) do vc.props[k] = v end
+    return vc
+  end
+  local function scriptedGallery(existing)
+    local st = { manifests = {}, photos = {}, creates = 0, rejected = 0 }
+    return st, function(req)
+      if req.method == 'GET' and req.url:find('/api/v1/galleries$') then
+        return 200, { ok = true, galleries = {
+          { sid = 'SIDV', title = 'VC test', status = 'active', created_at = iso(-1), expires_at = iso(6) },
+        } }
+      end
+      if req.method == 'GET' and req.url:find('/files/manifest%.json$') then return 200, existing or { photos = {} } end
+      if req.method == 'GET' then return 200, { ok = true, tenant_id = 'tnt9' } end
+      if req.method == 'POST' and req.url:find('/api/v1/galleries$') then
+        st.creates = st.creates + 1
+        return 201, { ok = true, sid = 'SIDV', tenant_id = 'tnt9', path = '/t/tnt9/s/SIDV', expires_at = iso(7) }
+      end
+      if req.method == 'PUT' and req.url:find('/files/photos/') then
+        st.photos[#st.photos + 1] = req.url:match('[^/]*$')
+        return 200, { ok = true }
+      end
+      if req.method == 'PUT' and req.url:find('/files/manifest%.json$') then
+        -- like the server (integration-api.ts): one source_id may appear only once
+        local m = json.decode(req.body)
+        local seen = {}
+        for _, ph in ipairs(m.photos or {}) do
+          if ph.source_id then
+            if seen[ph.source_id] then
+              st.rejected = st.rejected + 1
+              return 400, { ok = false, code = 'invalid_manifest', error = 'duplicate source_id' }
+            end
+            seen[ph.source_id] = true
+          end
+        end
+        st.manifests[#st.manifests + 1] = m
+        return 200, { ok = true }
+      end
+      return 200, { ok = true }
+    end
+  end
+
+  -- add: only the virtual copy is selected; its master is already in the gallery
+  local master = newPhoto('/p/VC_0001.NEF', { papatSourceId = 'm-1', papatSid = 'SIDV', papatFilename = 'VC_0001.jpg' })
+  local vc = virtualCopyOf(master)
+  activeCatalog = newCatalog({ master, vc })
+  activeCatalog.target = { vc }
+  env.prefs = { locationPromptShown = true }
+  local st
+  st, env.server = scriptedGallery({ title = 'VC test', count = 1, photos = {
+    { source_id = 'm-1', stem = 'VC_0001', filename = 'VC_0001.jpg', url = 'photos/VC_0001.jpg' } } })
+  run('AddToGallery.lua')
+  local m = lastDialog('message')
+  check(not (m and m.info and m.info:find('すべてこのギャラリーに入っています', 1, true)),
+    'virtual copy: adding only the copy is not "already in the gallery"')
+  check(#st.photos == 1 and st.photos[1] == 'VC_0001-2.jpg', 'virtual copy: the copy is sent, under a name that is free ('
+    .. tostring(st.photos[1]) .. ')')
+  check(type(vc.props.papatSourceId) == 'string' and vc.props.papatSourceId ~= 'm-1' and vc.props.papatFilename == 'VC_0001-2.jpg',
+    'virtual copy: the copy gets and keeps its own id after the send')
+  check(master.props.papatSourceId == 'm-1' and master.props.papatFilename == 'VC_0001.jpg', 'virtual copy: the master\'s id is not changed')
+  check(st.rejected == 0, 'virtual copy: the manifest is never refused')
+
+  -- create: the master (sent before) and its virtual copy, both selected
+  local master2 = newPhoto('/p/VC_0002.NEF', { papatSourceId = 'm-2', papatSid = 'SIDOLD', papatFilename = 'VC_0002.jpg' })
+  local vc2 = virtualCopyOf(master2)
+  local vc2b = virtualCopyOf(master2) -- a second copy made from the same master
+  activeCatalog = newCatalog({ master2, vc2, vc2b })
+  env.prefs = { locationPromptShown = true }
+  st, env.server = scriptedGallery()
+  run('CreateGallery.lua')
+  -- the manifest goes in batches (the last one only says "complete"): every entry of every batch
+  local entries = {}
+  for _, mf in ipairs(st.manifests) do
+    for _, ph in ipairs(mf.photos or {}) do entries[#entries + 1] = ph end
+  end
+  local ids, idCount = {}, 0
+  for _, ph in ipairs(entries) do
+    if ph.source_id and not ids[ph.source_id] then idCount = idCount + 1 end
+    ids[ph.source_id or ''] = true
+  end
+  check(st.rejected == 0 and #entries == 3 and idCount == 3 and #st.photos == 3,
+    'virtual copy: master + 2 copies make 3 photos with 3 different ids (no "duplicate source_id") ('
+      .. #entries .. ' entries, ' .. idCount .. ' ids)')
+  check(ids['m-2'] == true and master2.props.papatSourceId == 'm-2', 'virtual copy: the master keeps its id in the new gallery')
+  check(vc2.props.papatSourceId ~= 'm-2' and vc2b.props.papatSourceId ~= 'm-2' and vc2.props.papatSourceId ~= vc2b.props.papatSourceId,
+    'virtual copy: each copy records an id of its own')
+
+  -- import: the master and a copy that was sent itself are matched each to its own result
+  local master3 = newPhoto('/p/VC_0003.NEF', { papatSourceId = 'm-3', papatSid = 'SIDI', papatFilename = 'VC_0003.jpg' })
+  local vc3 = virtualCopyOf(master3)
+  vc3.props.papatSourceId, vc3.props.papatFilename = 'v-3', 'VC_0003-2.jpg'
+  -- and a copy that only carries its master's record (never sent): not the master's result
+  local master4 = newPhoto('/p/VC_0004.NEF', { papatSourceId = 'm-4', papatSid = 'SIDI', papatFilename = 'VC_0004.jpg' })
+  local vc4 = virtualCopyOf(master4)
+  activeCatalog = newCatalog({ master3, vc3, master4, vc4 })
+  env.prefs = { locationPromptShown = true }
+  env.server = function(req)
+    if req.url:find('/api/v1/galleries$') then
+      return 200, { ok = true, galleries = { { sid = 'SIDI', title = 'VC import', status = 'active', created_at = iso(-1), expires_at = iso(6) } } }
+    end
+    if req.url:find('/selections') then
+      return 200, { ok = true, schema = 'papat.selections/v2', gallery = { sid = 'SIDI', title = 'VC import' }, photos = {
+        { source_id = 'm-3', filename = 'VC_0003.jpg', stem = 'VC_0003', pick = true, reviewer = { note = 'master' } },
+        { source_id = 'v-3', filename = 'VC_0003-2.jpg', stem = 'VC_0003-2', pick = true, reviewer = { note = 'copy' } },
+        { source_id = 'm-4', filename = 'VC_0004.jpg', stem = 'VC_0004', pick = true, reviewer = { note = 'four' } },
+      } }
+    end
+    return 404, { ok = false, error = 'not found' }
+  end
+  run('ImportSelections.lua')
+  check(master3.raw.caption == '— papat: master' and vc3.raw.caption == '— papat: copy',
+    'virtual copy: import matches the master and the sent copy each to its own result')
+  check(master4.raw.caption == '— papat: four' and vc4.raw.caption == nil and vc4.raw.pickStatus == nil,
+    'virtual copy: a copy that only carries its master\'s record is not given the master\'s result')
+  local done = lastDialog('message')
+  check(done and done.info:find('3 枚をコレクションに追加', 1, true) ~= nil and done.info:find('複数一致', 1, true) == nil,
+    'virtual copy: 3 matched, nothing reported as ambiguous')
+
+  -- a virtual copy sent by 1.2.6 or earlier: it kept its master's id, but its own gallery and file
+  -- name were recorded after the send. It is its own photo, not a copy of the master's record.
+  local master5 = newPhoto('/p/VC_0005.NEF', { papatSourceId = 'm-5', papatSid = 'SIDA', papatFilename = 'VC_0005.jpg' })
+  local vc5 = virtualCopyOf(master5)
+  vc5.props.papatSid, vc5.props.papatFilename = 'SIDV', 'VC_0005-2.jpg'
+  local function importFrom(sid, item)
+    activeCatalog = newCatalog({ master5, vc5 })
+    master5.raw.caption, vc5.raw.caption, master5.raw.pickStatus, vc5.raw.pickStatus = nil, nil, nil, nil
+    env.prefs = { locationPromptShown = true }
+    env.server = function(req)
+      if req.url:find('/api/v1/galleries$') then
+        return 200, { ok = true, galleries = { { sid = sid, title = 'old ' .. sid, status = 'active', created_at = iso(-1), expires_at = iso(6) } } }
+      end
+      if req.url:find('/selections') then
+        return 200, { ok = true, schema = 'papat.selections/v2', gallery = { sid = sid, title = 'old ' .. sid }, photos = { item } }
+      end
+      return 404, { ok = false, error = 'not found' }
+    end
+    run('ImportSelections.lua')
+  end
+  importFrom('SIDV', { source_id = 'm-5', filename = 'VC_0005-2.jpg', stem = 'VC_0005-2', pick = true, reviewer = { note = 'from B' } })
+  check(vc5.raw.caption == '— papat: from B' and master5.raw.caption == nil and master5.raw.pickStatus == nil,
+    'virtual copy sent by 1.2.6: its gallery\'s selection goes to the copy, not the master')
+  importFrom('SIDA', { source_id = 'm-5', filename = 'VC_0005.jpg', stem = 'VC_0005', pick = true, reviewer = { note = 'from A' } })
+  check(master5.raw.caption == '— papat: from A' and vc5.raw.caption == nil and vc5.raw.pickStatus == nil,
+    'virtual copy sent by 1.2.6: the master\'s gallery\'s selection goes to the master')
+  -- adding that copy to its own gallery again: already in (no second copy of the same photo)
+  activeCatalog = newCatalog({ master5, vc5 })
+  activeCatalog.target = { vc5 }
+  env.prefs = { locationPromptShown = true }
+  st, env.server = scriptedGallery({ title = 'VC test', count = 1, photos = {
+    { source_id = 'm-5', stem = 'VC_0005-2', filename = 'VC_0005-2.jpg', url = 'photos/VC_0005-2.jpg' } } })
+  run('AddToGallery.lua')
+  m = lastDialog('message')
+  check(#st.photos == 0 and m and m.info:find('すべてこのギャラリーに入っています', 1, true) ~= nil,
+    'virtual copy sent by 1.2.6: adding it to its gallery again is "already in"')
+  check(vc5.props.papatSourceId == 'm-5' and vc5.props.papatSid == 'SIDV' and master5.props.papatSourceId == 'm-5'
+    and master5.props.papatSid == 'SIDA', 'virtual copy sent by 1.2.6: neither record is changed')
 end
 
 print(string.format('%d smoke checks, %d failed', total, failed))

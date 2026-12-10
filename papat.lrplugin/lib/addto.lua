@@ -5,6 +5,8 @@
     existing          what the gallery's manifest already holds (names, source ids, count)
     plan              which of the selected photos go, which are skipped, and whether the gallery
                       would be over its limit
+    nextTitle         1.2.7: the title a new gallery starts with when the photos do not fit
+                      ("秋の撮影" -> "秋の撮影（2）", "秋の撮影（2）" -> "秋の撮影（3）")
 
   Pure Lua: tests/run.lua exercises it directly; AddToGallery.lua does the dialogs and the send.
 ]]
@@ -114,6 +116,19 @@ function M.plan(existing, items, maxPhotos)
   local result = { send = send, skipped = skipped, count = existing.count, max = maxPhotos }
   if existing.count + #send > maxPhotos then result.over = existing.count + #send - maxPhotos end
   return result
+end
+
+--- 1.2.7: the title offered for the new gallery made when the photos do not fit in `title`'s
+--- gallery: the same title with a running number — "（2）", or one more than the number it
+--- already ends with. '' for an untitled gallery (the create dialog then offers its own title).
+function M.nextTitle(title)
+  title = text.cleanTitle(title, 200)
+  if title == '' then return '' end
+  local head, n = title:match('^(.-)（(%d+)）$')
+  if head and head ~= '' and tonumber(n) and tonumber(n) < 1000 then
+    return head .. '（' .. tostring(tonumber(n) + 1) .. '）'
+  end
+  return text.cleanTitle(title, 190) .. '（2）'
 end
 
 return M

@@ -18,6 +18,7 @@ local LrApplication = import 'LrApplication'
 local LrBinding = import 'LrBinding'
 local LrDialogs = import 'LrDialogs'
 local LrFunctionContext = import 'LrFunctionContext'
+local LrFileUtils = import 'LrFileUtils'
 local LrProgressScope = import 'LrProgressScope'
 local LrTasks = import 'LrTasks'
 local LrView = import 'LrView'
@@ -27,6 +28,7 @@ local config = load('config')
 local text = load('text')
 local api = load('api')
 local selections = load('selections')
+local importfile = load('importfile')
 local matching = load('matching')
 local catalogLib = load('catalog')
 local ui = load('ui')
@@ -146,65 +148,76 @@ end
 local function run(context)
   LrDialogs.attachErrorDialogToFunctionContext(context)
 
-  ui.offerStandardLocationOnce()
-
-  local apiKey = ui.requireApiKey()
-  if not apiKey then return end
-
-  if not update.checkAndTell(apiKey) then return end
-
+  local source = LrDialogs.confirm('papat のセレクトを読み込む',
+    '読み込み元を選んでください。', 'ギャラリーから', 'キャンセル', 'JSON ファイルから')
+  if source ~= 'ok' and source ~= 'other' then return end
   local catalog = LrApplication.activeCatalog()
   local settings = config.settings()
-
-  -- 1. galleries
-  local progress = LrProgressScope { title = 'papat のセレクトを読み込んでいます', functionContext = context }
-  progress:setIndeterminate()
-  progress:setCaption('ギャラリーの一覧を取得しています…')
-  local listRes = api.listGalleries(apiKey)
-  progress:done()
-  if not listRes.ok then
-    ui.showApiError('ギャラリーの一覧を取得できませんでした', listRes)
-    return
-  end
-
-  local galleries = activeGalleries(listRes.galleries)
-  if #galleries == 0 then
-    LrDialogs.message(
-      '読み込めるギャラリーがありません',
-      '公開中のギャラリーが見つかりませんでした。「papat でギャラリーを作る…」で作成すると、ここに表示されます。',
-      'info'
-    )
-    return
-  end
-
-  local gallery = pickGallery(context, galleries)
-  if not gallery then return end
-  local sid = gallery.sid
-
-  -- 2. selection
-  progress = LrProgressScope { title = 'papat のセレクトを読み込んでいます', functionContext = context }
-  progress:setIndeterminate()
-  progress:setCaption('セレクト結果を取得しています…')
-  local selRes = api.getSelections(apiKey, sid)
-  if not selRes.ok then
+  local gallery, selection, sid, progress
+  if source == 'other' then
+    local paths = LrDialogs.runOpenPanel { title = 'セレクト結果の JSON ファイルを選択',
+      canChooseFiles = true, canChooseDirectories = false, allowsMultipleSelection = false,
+      allowedFileTypes = { 'json' } }
+    if not paths or not paths[1] then return end
+    local body = LrFileUtils.readFile(paths[1])
+    if not body then
+      LrDialogs.message('ファイルを読み込めませんでした', '選択したファイルを確認してください。', 'critical')
+      return
+    end
+    local parseErr
+    selection, gallery, parseErr = importfile.parse(body)
+    if not selection then
+      LrDialogs.message('セレクト結果を読み込めませんでした', parseErr, 'critical')
+      return
+    end
+    sid = selection.sid
+    progress = LrProgressScope { title = 'papat のセレクトを読み込んでいます', functionContext = context }
+    progress:setIndeterminate()
+  else
+    ui.offerStandardLocationOnce()
+    local apiKey = ui.requireApiKey()
+    if not apiKey then return end
+    if not update.checkAndTell(apiKey) then return end
+    progress = LrProgressScope { title = 'papat のセレクトを読み込んでいます', functionContext = context }
+    progress:setIndeterminate()
+    progress:setCaption('ギャラリーの一覧を取得しています…')
+    local listRes = api.listGalleries(apiKey)
     progress:done()
-    ui.showApiError('セレクト結果を取得できませんでした', selRes)
-    return
-  end
-  local selection, parseErr, errKind = selections.normalize(selRes.data)
-  if not selection then
-    progress:done()
-    LrDialogs.message('セレクト結果を読み込めませんでした',
-      errKind == 'schema' and parseErr or (parseErr .. ' プラグインを最新版に更新してください。'), 'critical')
-    return
+    if not listRes.ok then ui.showApiError('ギャラリーの一覧を取得できませんでした', listRes); return end
+    local galleries = activeGalleries(listRes.galleries)
+    if #galleries == 0 then
+      LrDialogs.message('読み込めるギャラリーがありません',
+        '公開中のギャラリーが見つかりませんでした。「papat でギャラリーを作る…」で作成すると、ここに表示されます。', 'info')
+      return
+    end
+    gallery = pickGallery(context, galleries)
+    if not gallery then return end
+    sid = gallery.sid
+    progress = LrProgressScope { title = 'papat のセレクトを読み込んでいます', functionContext = context }
+    progress:setIndeterminate()
+    progress:setCaption('セレクト結果を取得しています…')
+    local selRes = api.getSelections(apiKey, sid)
+    if not selRes.ok then progress:done(); ui.showApiError('セレクト結果を取得できませんでした', selRes); return end
+    local parseErr, errKind
+    selection, parseErr, errKind = selections.normalize(selRes.data)
+    if not selection then
+      progress:done()
+      LrDialogs.message('セレクト結果を読み込めませんでした',
+        errKind == 'schema' and parseErr or (parseErr .. ' プラグインを最新版に更新してください。'), 'critical')
+      return
+    end
   end
   if #selection.items == 0 then
     progress:done()
-    LrDialogs.message(
-      'まだ採用された写真がありません',
-      'クライアントが写真を選んで「確定」を押すと、結果が届きます。しばらくしてからもう一度お試しください。',
-      'info'
-    )
+    if source == 'other' then
+      LrDialogs.message('採用された写真がありません', '選択したセレクト結果に採用された写真がありません。', 'info')
+    else
+      LrDialogs.message(
+        'まだ採用された写真がありません',
+        'クライアントが写真を選んで「確定」を押すと、結果が届きます。しばらくしてからもう一度お試しください。',
+        'info'
+      )
+    end
     return
   end
 

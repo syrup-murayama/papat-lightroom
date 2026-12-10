@@ -6,36 +6,67 @@
 local M = {}
 
 -- ---------------------------------------------------------------------------
--- Pricing (tax included). Decided 2026-10-20: one gallery is 88 yen (up to 1,000 photos), or
--- 8 yen when it has 88 photos or fewer (even 0).
+-- Pricing (tax included). Decided 2026-10-20: one gallery is 88 yen (up to 1,000 photos).
 -- Extending to 14 days is +88 yen either way. No more "300 photos = 1 unit, +1 unit per
--- further 300" — a gallery's price no longer grows with its photo count past 88.
+-- further 300" — a gallery's price no longer grows with its photo count.
+-- The launch offer (a gallery of 88 photos or fewer is 8 yen) ends on a day the server decides
+-- (it can be moved), so the plug-in never decides it: the small price is shown only when the
+-- server says so — `pricing` of GET /integration/status (small_photos, small_yen). Without the
+-- server's word (no answer yet, an old server, a broken value) there is no small price at all:
+-- never show a price lower than the real one.
 -- The server is the source of truth; this is only the estimate shown in the dialog.
 -- ---------------------------------------------------------------------------
 
-M.GALLERY_YEN = 88    -- one gallery, any size up to M.MAX_PHOTOS
-M.SMALL_PHOTOS = 88   -- at or under this many photos, the price is M.SMALL_YEN instead
-M.SMALL_YEN = 8
+M.GALLERY_YEN = 88    -- one gallery, any size up to M.MAX_PHOTOS (until the server says otherwise)
 M.EXTENSION_YEN = 88  -- +88 yen for 14 days instead of 7 (any gallery size, even free ones)
 M.MAX_PHOTOS = 1000 -- what is assumed until the server says otherwise (status: max_photos);
                      -- the auto-split (lib/split.lua) keeps a single gallery to this many
 M.MIN_PASSCODE_LENGTH = 4
 M.MAX_PASSCODE_LENGTH = 64
 
---- The full (non-free) price for one gallery of `photoCount` photos over `days`.
-function M.priceYen(photoCount, days)
-  local base = ((photoCount or 0) <= M.SMALL_PHOTOS) and M.SMALL_YEN or M.GALLERY_YEN
-  local ext = (days and days > 7) and M.EXTENSION_YEN or 0
+local function yenOrNil(value)
+  local n = tonumber(value)
+  if not n or n ~= n or n < 0 or n > 100000 or n ~= math.floor(n) then return nil end
+  return n
+end
+
+--- The server's price table (`pricing` of the status call), as the plug-in uses it:
+---   { galleryYen, extensionYen, smallPhotos = n | nil, smallYen = n | nil }
+--- A field that is missing or makes no sense falls back to the plug-in's own number; the small
+--- price is kept only when both small_photos and small_yen are good numbers (the server answers
+--- with its current price: once the launch offer has ended it no longer offers a small one).
+--- nil when `value` is not a table at all.
+function M.parsePricing(value)
+  if type(value) ~= 'table' then return nil end
+  local out = {
+    galleryYen = yenOrNil(value.gallery_yen) or M.GALLERY_YEN,
+    extensionYen = yenOrNil(value.extension_yen) or M.EXTENSION_YEN,
+  }
+  local smallPhotos, smallYen = yenOrNil(value.small_photos), yenOrNil(value.small_yen)
+  if smallPhotos and smallYen and smallYen < out.galleryYen then
+    out.smallPhotos, out.smallYen = smallPhotos, smallYen
+  end
+  return out
+end
+
+--- The full (non-free) price for one gallery of `photoCount` photos over `days`. `pricing` is
+--- M.parsePricing's table (nil = the server has not said: no small price).
+function M.priceYen(photoCount, days, pricing)
+  local galleryYen = pricing and pricing.galleryYen or M.GALLERY_YEN
+  local extensionYen = pricing and pricing.extensionYen or M.EXTENSION_YEN
+  local base = galleryYen
+  if pricing and pricing.smallYen and (photoCount or 0) <= pricing.smallPhotos then base = pricing.smallYen end
+  local ext = (days and days > 7) and extensionYen or 0
   return base + ext
 end
 
 --- §10.0/§10.7: a gallery covered by a free credit is 0 yen for the photos, whatever its size —
 --- the extension (if 14 days) is not free even then.
-local function priceYenMaybeFree(photoCount, days, isFree)
+local function priceYenMaybeFree(photoCount, days, isFree, pricing)
   if isFree then
-    return (days and days > 7) and M.EXTENSION_YEN or 0
+    return (days and days > 7) and (pricing and pricing.extensionYen or M.EXTENSION_YEN) or 0
   end
-  return M.priceYen(photoCount, days)
+  return M.priceYen(photoCount, days, pricing)
 end
 
 --- The server's number of galleries that are still free (`free_galleries_remaining`), or nil
@@ -67,10 +98,11 @@ end
 --- The estimate line of the create dialog. `free` is the server's remaining free galleries
 --- (nil = unknown: the free allowance is then not mentioned at all, and the full price is
 --- shown — never assume free when it is not known). When free > 0, this one gallery is
---- covered by a free credit: the photos are 0 yen (the extension, if any, is not).
-function M.priceLine(photoCount, days, free)
+--- covered by a free credit: the photos are 0 yen (the extension, if any, is not). `pricing`:
+--- see M.parsePricing (nil = the server's prices are not known).
+function M.priceLine(photoCount, days, free, pricing)
   local isFree = free ~= nil and free > 0
-  return M.priceLineYen(priceYenMaybeFree(photoCount, days, isFree), free)
+  return M.priceLineYen(priceYenMaybeFree(photoCount, days, isFree, pricing), free)
 end
 
 --- The total yen for several galleries (the auto-split: each gallery is priced on its own
@@ -78,11 +110,11 @@ end
 --- (the server's remaining free galleries, nil = unknown) covers the FIRST `free` segments —
 --- example: splitting 2,000 photos into three galleries with 2 free credits left makes the
 --- 1st and 2nd 0 yen, the 3rd 88 yen.
-function M.priceYenSplit(segments, days, free)
+function M.priceYenSplit(segments, days, free, pricing)
   local total = 0
   for i, count in ipairs(segments) do
     local isFree = free ~= nil and i <= free
-    total = total + priceYenMaybeFree(count, days, isFree)
+    total = total + priceYenMaybeFree(count, days, isFree, pricing)
   end
   return total
 end

@@ -6,7 +6,11 @@
        not past their expiry), newest first -> the photographer picks one
     2. the gallery's manifest is read (file names and source ids it already holds)
     3. photos whose source id is already in it are left out; more than the gallery may hold
-       (1,000) stops here, before anything is sent
+       (1,000) stops here, before anything is sent — 1.2.7: with the choice of making a new
+       gallery for ALL the selected photos instead (the way "papat でギャラリーを作る…" does,
+       lib/create.lua: title / days / passcode dialog, price, a new URL and passcode, the
+       auto-split over 1,000). The picked gallery is not touched then; a scene is never split
+       between the old gallery and the new one.
     4. the rest goes the same way as a new gallery (lib/sender.lua → lib/pipeline.lua): render,
        PUT photo / small version / manifest — but no POST /galleries, and file names that the
        gallery already uses get "-2", "-3" … (the server overwrites a PUT to the same name)
@@ -28,6 +32,7 @@ local LrView = import 'LrView'
 
 local function load(name) return dofile(_PLUGIN.path .. '/lib/' .. name .. '.lua') end
 local config = load('config')
+local create = load('create')
 local text = load('text')
 local sha256 = load('sha256')
 local ids = load('ids')
@@ -285,14 +290,28 @@ local function run(context)
     plan.skipped, existing.count, maxPhotos)
 
   if plan.over then
-    LrDialogs.message(
-      '上限を超えるため、追加できません',
-      string.format('このギャラリーには今 %d 枚入っています。%d 枚を足すと、1 つのギャラリーの上限（%d 枚）を %d 枚超えます。'
-        .. '選ぶ枚数を減らすか、新しいギャラリーを作ってください。',
-        plan.count, #plan.send, plan.max, plan.over)
-        .. (plan.skipped > 0 and string.format('\n（選んだ写真のうち %d 枚は、すでに入っているので数えていません）', plan.skipped) or ''),
-      'critical'
+    -- 1.2.7 (decided 2026-11-27): a new gallery, with its own URL and passcode, for every photo
+    -- that was selected — never part here and part there, never a higher limit
+    local oldTitle = gallery.title ~= '' and gallery.title or '（無題）'
+    local answer = LrDialogs.confirm(
+      '上限を超えるため、このギャラリーには追加できません',
+      string.format('「%s」には今 %d 枚入っています。%d 枚を足すと、1 つのギャラリーの上限（%d 枚）を %d 枚超えます。',
+        oldTitle, plan.count, #plan.send, plan.max, plan.over)
+        .. (plan.skipped > 0 and string.format('\n（選んだ写真のうち %d 枚は、すでに入っているので数えていません）', plan.skipped) or '')
+        .. string.format('\n\n新しいギャラリーを作って、選んだ %d 枚をすべてそちらに送れます。'
+          .. '新しいギャラリーの URL とパスコードは別になります。「%s」は変わりません。', #selected, oldTitle),
+      '新しいギャラリーを作って送る',
+      'やめる'
     )
+    if answer ~= 'ok' then return end
+    log.info('add to gallery: over the limit, making a new gallery instead: sid=%s photos=%d', gallery.sid, #selected)
+    create.run(context, {
+      apiKey = apiKey, catalog = catalog, selected = selected, videos = videos,
+      title = addto.nextTitle(gallery.title),
+      lead = string.format('「%s」には入りきらないため、新しいギャラリーを作ります。', oldTitle),
+      exportNow = choice.exportNow,
+      originalNote = string.format('「%s」には追加していません（元のギャラリーは変わっていません）。', oldTitle),
+    })
     return
   end
   if #plan.send == 0 then

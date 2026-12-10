@@ -64,6 +64,8 @@ local function currentInfo(apiKey)
     freeRemaining = text.parseFreeRemaining(res.data.free_galleries_remaining),
     -- the most photos a gallery may hold: the create command checks against it
     maxPhotos = text.parseMaxPhotos(res.data.max_photos),
+    -- 1.2.7: the prices as the server says them now (the launch offer's end is the server's)
+    pricing = text.parsePricing(res.data.pricing),
   }
   saveCache(info)
   return info
@@ -81,6 +83,17 @@ end
 function M.maxPhotos()
   local cached = loadCache()
   return (cached and text.parseMaxPhotos(cached.maxPhotos)) or text.MAX_PHOTOS
+end
+
+--- The server's prices as it last said them (status call, cached; lib/text.lua's
+--- M.parsePricing shape), or nil when it has not said (then no small price is shown).
+--- Reads the cache: no request.
+function M.pricing()
+  local cached = loadCache()
+  return cached and type(cached.pricing) == 'table' and text.parsePricing({
+    gallery_yen = cached.pricing.galleryYen, extension_yen = cached.pricing.extensionYen,
+    small_photos = cached.pricing.smallPhotos, small_yen = cached.pricing.smallYen,
+  }) or nil
 end
 
 --- Remember the number from a create response (nil is ignored).

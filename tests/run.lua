@@ -34,27 +34,65 @@ eq(sha256.hex('パスコード'), 'f0970bf19cafcb72b083d7e75ac99761795d4c5cdc983
 eq(sha256.hex('ABC234'), '8c640c4e71f90160b2b3615af86739e6b15ddc877ae79e18aada753565f756c4', 'sha256 passcode')
 
 -- text: price (decided 2026-10-20: 1 ギャラリー
--- 88 円・88 枚までは 8 円・延長 +88 円。枚数で額が増える仕組みは廃止） ------------------------
-eq(text.priceYen(1, 7), 8, 'price 1 photo 7d (88 枚までは 8 円)')
-eq(text.priceYen(88, 7), 8, 'price exactly 88 photos 7d (8 円の上限)')
-eq(text.priceYen(89, 7), 88, 'price 89 photos 7d (89 枚目から 88 円)')
-eq(text.priceYen(300, 7), 88, 'price 300 photos 7d')
-eq(text.priceYen(1000, 7), 88, 'price 1,000 photos 7d (サーバーの上限でも 88 円)')
-eq(text.priceYen(9, 14), 96, 'price 9 photos 14d (8 + 88)')
-eq(text.priceYen(300, 14), 176, 'price 300 photos 14d (88 + 88)')
-eq(text.priceYen(900, 14), 176, 'price 900 photos 14d (枚数では増えない)')
-eq(text.priceYenSplit({ 750, 138 }, 7), text.priceYen(750, 7) + text.priceYen(138, 7), 'priceYenSplit: sums each gallery')
-eq(text.priceYenSplit({ 800, 800, 400 }, 7), 88 * 3, 'priceYenSplit: 2,000 枚を分けた 3 ギャラリー分（264円）')
+-- 88 円・延長 +88 円。枚数で額が増える仕組みは廃止。88 枚までは 8 円＝リリース記念で、サーバーが
+-- status の pricing で言う間だけ。1.2.7: 終わりの日はサーバーの物（プラグインに日付を持たない）） ---------
+-- what the server says during the launch offer (pricing of GET /integration/status)
+local OFFER = text.parsePricing({ gallery_yen = 88, small_photos = 88, small_yen = 8, extension_yen = 88,
+  max_photos = 1000, free_galleries = 8 })
+-- what it says once the offer has ended (the same table, no small price below the gallery's)
+local AFTER = text.parsePricing({ gallery_yen = 88, small_photos = 88, small_yen = 88, extension_yen = 88 })
+eq(text.priceYen(1, 7, OFFER), 8, 'price 1 photo 7d (88 枚までは 8 円)')
+eq(text.priceYen(0, 7, OFFER), 8, 'price 0 photos 7d (0 枚でも 8 円)')
+eq(text.priceYen(88, 7, OFFER), 8, 'price exactly 88 photos 7d (8 円の上限)')
+eq(text.priceYen(89, 7, OFFER), 88, 'price 89 photos 7d (89 枚目から 88 円)')
+eq(text.priceYen(300, 7, OFFER), 88, 'price 300 photos 7d')
+eq(text.priceYen(1000, 7, OFFER), 88, 'price 1,000 photos 7d (サーバーの上限でも 88 円)')
+eq(text.priceYen(9, 14, OFFER), 96, 'price 9 photos 14d (8 + 88)')
+eq(text.priceYen(300, 14, OFFER), 176, 'price 300 photos 14d (88 + 88)')
+eq(text.priceYen(900, 14, OFFER), 176, 'price 900 photos 14d (枚数では増えない)')
+eq(text.priceYenSplit({ 750, 138 }, 7, nil, OFFER), text.priceYen(750, 7, OFFER) + text.priceYen(138, 7, OFFER),
+  'priceYenSplit: sums each gallery')
+eq(text.priceYenSplit({ 800, 800, 400 }, 7, nil, OFFER), 88 * 3, 'priceYenSplit: 2,000 枚を分けた 3 ギャラリー分（264円）')
 eq(text.priceLineYen(88, nil), '目安 88 円（税込）', 'priceLineYen: no free count')
 eq(text.priceLineYen(88, 0), '目安 88 円（税込）　※無料の残りはありません', 'priceLineYen: free exhausted')
 eq(text.priceLineYen(88, 3), '目安 88 円（税込）　※無料の残り 3 ギャラリー', 'priceLineYen: free remaining')
 -- 無料の残りがあるときは、写真の分を 0 円で出す（延長は無料の 8 本の中でも +88 円のまま）
-eq(text.priceLine(10, 7, 5), '目安 0 円（税込）　※無料の残り 5 ギャラリー', 'priceLine: free remaining -> photos are 0 yen')
-eq(text.priceLine(1000, 7, 1), '目安 0 円（税込）　※無料の残り 1 ギャラリー', 'priceLine: free remaining -> 0 yen even at 1,000 photos')
-eq(text.priceLine(10, 14, 5), '目安 88 円（税込）　※無料の残り 5 ギャラリー', 'priceLine: free remaining, 14 days -> extension still +88 yen')
-eq(text.priceLine(10, 7, 0), '目安 8 円（税込）　※無料の残りはありません', 'priceLine: no free remaining -> the real price')
+eq(text.priceLine(10, 7, 5, OFFER), '目安 0 円（税込）　※無料の残り 5 ギャラリー', 'priceLine: free remaining -> photos are 0 yen')
+eq(text.priceLine(1000, 7, 1, OFFER), '目安 0 円（税込）　※無料の残り 1 ギャラリー', 'priceLine: free remaining -> 0 yen even at 1,000 photos')
+eq(text.priceLine(10, 14, 5, OFFER), '目安 88 円（税込）　※無料の残り 5 ギャラリー', 'priceLine: free remaining, 14 days -> extension still +88 yen')
+eq(text.priceLine(10, 7, 0, OFFER), '目安 8 円（税込）　※無料の残りはありません', 'priceLine: no free remaining -> the real price')
 -- 2,000 枚を分けて、無料が 2 本残っていれば、1・2 本目が 0 円、3 本目が 88 円
-eq(text.priceYenSplit({ 800, 800, 400 }, 7, 2), 88, 'priceYenSplit: free covers the first 2 of 3 segments')
+eq(text.priceYenSplit({ 800, 800, 400 }, 7, 2, OFFER), 88, 'priceYenSplit: free covers the first 2 of 3 segments')
+
+-- 1.2.7: after the launch offer, no 8 yen anywhere --------------------
+eq(text.priceYen(1, 7, AFTER), 88, 'after the offer: 1 photo is 88 yen')
+eq(text.priceYen(88, 7, AFTER), 88, 'after the offer: 88 photos is 88 yen')
+eq(text.priceYen(9, 14, AFTER), 176, 'after the offer: 9 photos 14d is 88 + 88')
+eq(text.priceLine(10, 7, 0, AFTER), '目安 88 円（税込）　※無料の残りはありません', 'after the offer: the line says 88')
+eq(text.priceYenSplit({ 800, 800, 50 }, 7, nil, AFTER), 88 * 3, 'after the offer: a small last segment is 88 too')
+eq(text.priceLine(10, 7, 3, AFTER), '目安 0 円（税込）　※無料の残り 3 ギャラリー', 'after the offer: the free galleries stay free')
+-- the server's word is needed for the small price: unknown (nil) = never the lower price
+eq(text.priceYen(1, 7, nil), 88, 'pricing unknown: no small price (never lower than the real one)')
+eq(text.priceYen(1, 14, nil), 176, 'pricing unknown: 14 days = 88 + 88')
+eq(text.priceLine(9, 7, nil, nil), '目安 88 円（税込）', 'pricing unknown: 88, free not mentioned')
+eq(text.priceYen(1, 7, text.parsePricing({ gallery_yen = 88, extension_yen = 88 })), 88,
+  'pricing without small_* (the server stopped offering it): 88')
+eq(text.priceYen(1, 7, text.parsePricing({ small_photos = 88, small_yen = 'eight' })), 88, 'pricing: a broken small_yen = no small price')
+eq(text.priceYen(1, 7, text.parsePricing({ small_photos = 'x', small_yen = 8 })), 88, 'pricing: a broken small_photos = no small price')
+eq(text.priceYen(1, 7, text.parsePricing({ small_photos = 88, small_yen = -8 })), 88, 'pricing: a negative small_yen = no small price')
+eq(text.priceYen(1, 7, text.parsePricing({ small_photos = 88, small_yen = 8.5 })), 88, 'pricing: a fraction of a yen = no small price')
+eq(text.priceYen(1, 7, text.parsePricing({ small_photos = 88, small_yen = 100 })), 88,
+  'pricing: a "small" price above the gallery price is not used')
+eq(text.priceYen(1, 7, text.parsePricing({ small_photos = 50, small_yen = 8 })), 8, 'pricing: the server\'s small_photos is used (1 <= 50)')
+eq(text.priceYen(51, 7, text.parsePricing({ small_photos = 50, small_yen = 8 })), 88, 'pricing: the server\'s small_photos is used (51 > 50)')
+eq(text.priceYen(500, 14, text.parsePricing({ gallery_yen = 98, extension_yen = 110 })), 208,
+  'pricing: the server\'s gallery and extension prices are used')
+eq(text.priceYen(500, 14, text.parsePricing({ gallery_yen = 'x', extension_yen = -1 })), 176,
+  'pricing: broken gallery / extension prices fall back to 88 / 88')
+eq(text.parsePricing(nil), nil, 'parsePricing: nil')
+eq(text.parsePricing('88'), nil, 'parsePricing: not a table')
+eq(OFFER.smallYen == 8 and OFFER.smallPhotos == 88 and AFTER.smallYen == nil, true,
+  'parsePricing: the small price is kept during the offer and dropped when it equals the gallery price')
 eq(text.splitLine({ 750, 138 }), '888 枚を 2 つのギャラリーに分けて送ります（750枚・138枚）', 'splitLine: two galleries')
 eq(text.splitLine({ 888, 888, 224 }), '2000 枚を 3 つのギャラリーに分けて送ります（888枚・888枚・224枚）', 'splitLine: three galleries')
 
@@ -760,10 +798,10 @@ eq(text.parseFreeRemaining(nil), nil, 'free: missing')
 eq(text.parseFreeRemaining('many'), nil, 'free: not a number')
 eq(text.parseFreeRemaining(-1), nil, 'free: negative')
 eq(text.parseFreeRemaining(2.9), 2, 'free: whole galleries')
-eq(text.priceLine(9, 7, 5), '目安 0 円（税込）　※無料の残り 5 ギャラリー', 'priceLine: free remaining -> 0 yen')
-eq(text.priceLine(9, 14, 0), '目安 96 円（税込）　※無料の残りはありません', 'priceLine: none left')
-eq(text.priceLine(9, 7, nil), '目安 8 円（税込）', 'priceLine: unknown = the free allowance is not mentioned')
-eq(text.priceLine(301, 7, 8), '目安 0 円（税込）　※無料の残り 8 ギャラリー', 'priceLine: free remaining -> 0 yen even for a large gallery')
+eq(text.priceLine(9, 7, 5, OFFER), '目安 0 円（税込）　※無料の残り 5 ギャラリー', 'priceLine: free remaining -> 0 yen')
+eq(text.priceLine(9, 14, 0, OFFER), '目安 96 円（税込）　※無料の残りはありません', 'priceLine: none left')
+eq(text.priceLine(9, 7, nil, OFFER), '目安 8 円（税込）', 'priceLine: unknown = the free allowance is not mentioned')
+eq(text.priceLine(301, 7, 8, OFFER), '目安 0 円（税込）　※無料の残り 8 ギャラリー', 'priceLine: free remaining -> 0 yen even for a large gallery')
 
 -- Dialog text layout (fixed height_in_lines must not cut the text) -------------
 eq(text.displayUnits('あいう'), 3, 'displayUnits: Japanese counts 1 per character')
@@ -1121,6 +1159,40 @@ do
   eq(addto.plan(addto.existing({ photos = { { source_id = 'x', stem = 'a', filename = 'a.jpg' } }, count = 1000 }),
     { { sourceId = 'x' } }, 1000).over, nil, 'addto.plan: a full gallery and only duplicates is not "over"')
   eq(addto.plan(full, { { sourceId = 'x' }, { sourceId = 'y' } }, 5000).over, nil, 'addto.plan: the server\'s own limit is used')
+
+  -- 1.2.7: the title offered for the new gallery when the photos do not fit
+  eq(addto.nextTitle('秋の撮影'), '秋の撮影（2）', 'addto.nextTitle: "（2）" is added')
+  eq(addto.nextTitle('秋の撮影（2）'), '秋の撮影（3）', 'addto.nextTitle: an existing number goes up')
+  eq(addto.nextTitle('秋の撮影（9）'), '秋の撮影（10）', 'addto.nextTitle: 9 -> 10')
+  eq(addto.nextTitle('秋の撮影（1/2）'), '秋の撮影（1/2）（2）', 'addto.nextTitle: a split\'s "（1/2）" is not a running number')
+  eq(addto.nextTitle('（2）'), '（2）（2）', 'addto.nextTitle: a title that is only a number keeps it')
+  eq(addto.nextTitle(''), '', 'addto.nextTitle: untitled -> the create dialog\'s own default')
+  eq(addto.nextTitle('  Spring\n'), 'Spring（2）', 'addto.nextTitle: one clean line')
+  eq(#addto.nextTitle(string.rep('あ', 100)) <= 200, true, 'addto.nextTitle: stays within the title limit')
+end
+
+-- Local JSON parsing shares the same normalization as the API path.
+do
+  local importfile = load('importfile')
+  local v2 = '{"schema":"papat.selections/v2","gallery":{"sid":"ABC123","title":"Test","created_at":"2026-01-01"},"photos":[{"stem":"IMG_1","filename":"IMG_1.jpg","source_id":"s1","pick":true}]}'
+  local localSelection, gallery = importfile.parse(v2)
+  local apiSelection = selections.normalize(json.decode(v2))
+  eq(localSelection.sid, apiSelection.sid, 'local JSON uses API sid')
+  eq(localSelection.items[1].sourceId, apiSelection.items[1].sourceId, 'local JSON uses API normalization')
+  eq(gallery.created_at, '2026-01-01', 'local JSON keeps gallery date')
+  local broken = importfile.parse('{bad')
+  eq(broken, nil, 'local JSON rejects malformed input')
+  local wrong = importfile.parse('{"schema":"other/v1","photos":[]}')
+  eq(wrong, nil, 'local JSON rejects unknown schema')
+  local missing = importfile.parse('{"schema":"papat.selections/v2","photos":[]}')
+  eq(missing, nil, 'local JSON rejects missing gallery sid')
+  -- 1.2.7: the old attachment …-adopted_list.json has no sid: say which file to pick
+  local old, _, oldErr = importfile.parse('{"version":1,"adopted":[{"stem":"IMG_1","rating":2,"tags":[],"memo":""}]}')
+  eq(old, nil, 'local JSON: the old adopted_list.json is not read')
+  eq(type(oldErr) == 'string' and oldErr:find('selections.json', 1, true) ~= nil, true,
+    'local JSON: the old adopted_list.json points to the …-selections.json of the same mail')
+  local _, _, missingErr = importfile.parse('{"schema":"papat.selections/v2","photos":[]}')
+  eq(missingErr, 'ギャラリーの識別子がありません。', 'local JSON: a v2 without a sid keeps its own message')
 end
 
 print(string.format('%d checks, %d failed', total, failed))
